@@ -26,6 +26,7 @@ const state = {
   model: "gemini-3.8-flash",
   chatHistory: [],
   agentData: { profit_a: 40, profit_b: 30, machine: 100, labor: 80 },
+  backendAvailable: true,
   solveTimer: null,
 };
 
@@ -99,11 +100,12 @@ async function init() {
   bindEvents();
 
   try {
-    const [healthRes, presetRes] = await Promise.all([
-      fetch("/api/health").then((r) => r.json()),
-      fetch("/api/presets").then((r) => r.json()),
-    ]);
+    const healthResp = await fetch("/api/health");
+    if (!healthResp.ok) throw new Error("Static mode");
+    const healthRes = await healthResp.json();
+    const presetRes = await fetch("/api/presets").then((r) => r.json());
 
+    state.backendAvailable = true;
     state.envKeyConfigured = Boolean(healthRes.env_api_key_configured);
     if (healthRes.default_model) {
       state.model = healthRes.default_model;
@@ -125,8 +127,16 @@ async function init() {
     if (defaultId) {
       loadPreset(defaultId);
     }
-  } catch (err) {
-    showSolverError(`Failed to initialize backend: ${err.message}`);
+  } catch (_err) {
+    // Hosted on static GitHub Pages — seamlessly switch to built-in JS Simplex + direct Gemini API!
+    state.backendAvailable = false;
+    state.envKeyConfigured = false;
+    state.presets = window.LocalLP ? window.LocalLP.PRESETS : [];
+    renderPresetPills();
+    updateApiStatusUI();
+    if (state.presets.length > 0) {
+      loadPreset(state.presets[0].id);
+    }
   }
 }
 
@@ -494,6 +504,16 @@ function showSolverError(msg) {
 
 async function solveNow() {
   showSolverError("");
+  if (!state.backendAvailable && window.LocalLP) {
+    const data = window.LocalLP.solveProductionLP(state.problem);
+    if (data.status !== "success") {
+      showSolverError(data.detail || "Unable to solve problem.");
+      return;
+    }
+    state.solution = data;
+    renderSolution(data);
+    return;
+  }
   try {
     const res = await fetch("/api/solve", {
       method: "POST",
@@ -507,8 +527,17 @@ async function solveNow() {
     }
     state.solution = data;
     renderSolution(data);
-  } catch (err) {
-    showSolverError(`Network error calling PuLP solver: ${err.message}`);
+  } catch (_err) {
+    if (window.LocalLP) {
+      state.backendAvailable = false;
+      const data = window.LocalLP.solveProductionLP(state.problem);
+      if (data.status === "success") {
+        state.solution = data;
+        renderSolution(data);
+        return;
+      }
+    }
+    showSolverError("Unable to solve problem.");
   }
 }
 
@@ -879,16 +908,21 @@ async function runAgentCommand(command) {
   }
 
   try {
-    const res = await fetch("/api/agent/command", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ command, data: state.agentData }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      term.textContent += `\n\n> ${command}\nError: ${data.detail || "Command failed"}`;
-      term.scrollTop = term.scrollHeight;
-      return;
+    let data;
+    if (!state.backendAvailable && window.LocalLP) {
+      data = window.LocalLP.runProductionAgentCommand(command, state.agentData);
+    } else {
+      const res = await fetch("/api/agent/command", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ command, data: state.agentData }),
+      });
+      data = await res.json();
+      if (!res.ok) {
+        term.textContent += `\n\n> ${command}\nError: ${data.detail || "Command failed"}`;
+        term.scrollTop = term.scrollHeight;
+        return;
+      }
     }
     state.agentData = data.data;
     term.textContent += `\n\n> ${command}\n${data.output}`;
@@ -944,6 +978,22 @@ async function verifyAndConnectApiKey() {
   setBanner("");
 
   try {
+    if (!state.backendAvailable && window.LocalLP) {
+      const reply = await window.LocalLP.callGeminiDirect(
+        key,
+        state.model,
+        "Reply with the single word: READY"
+      );
+      state.apiKey = key;
+      state.keyVerified = true;
+      sessionStorage.setItem("gemini_api_key", key);
+      updateApiStatusUI();
+      setBanner(
+        `✅ Connected directly to Google Gemini (${state.model}). Response: ${reply.slice(0, 30)} — Word Problem Solver and AI Assistant are ready!`,
+        "ok"
+      );
+      return;
+    }
     const res = await fetch("/api/verify-key", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -963,6 +1013,9 @@ async function verifyAndConnectApiKey() {
     updateApiStatusUI();
     setBanner(`✅ ${data.message} — You can now run the Word Problem Solver and Gemini AI Assistant!`, "ok");
   } catch (err) {
+    state.keyVerified = false;
+    el("apiStatusPill").classList.add("error");
+    el("apiStatusText").textContent = "Invalid API Key";
     setBanner(`Verification request failed: ${err.message}`, "err");
   } finally {
     btn.disabled = false;
@@ -990,16 +1043,43 @@ async function formulateWithGoogleApi() {
   resultBox.classList.add("hidden");
 
   try {
-    const res = await fetch("/api/ai/formulate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ prompt, api_key: key || null, model: state.model }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      resultBox.textContent = `Error: ${data.detail || "Could not formulate LP."}`;
-      resultBox.classList.remove("hidden");
-      return;
+    let data;
+    if (!state.backendAvailable && window.LocalLP) {
+      const sysPrompt =
+        'Convert the production planning word problem into ONLY a valid JSON object: ' +
+        '{"problem_name":"Short_Name","currency":"$","variable_type":"Continuous","products":[{"name":"A","symbol":"x1","profit":40,"min_qty":0,"max_qty":null}],"constraints":[{"name":"Machine","coefficients":[2,1],"sense":"<=","rhs":100,"unit":"hrs"}],"summary":"1 sentence summary."}';
+      const raw = await window.LocalLP.callGeminiDirect(key, state.model, prompt, sysPrompt, "application/json");
+      const spec = JSON.parse(raw.replace(/```json|```/g, "").trim());
+      const formulated = {
+        problem_name: spec.problem_name || "AI_Production_Plan",
+        variable_type: String(spec.variable_type || "Continuous").toLowerCase() === "integer" ? "Integer" : "Continuous",
+        currency: spec.currency || "$",
+        products: spec.products || [],
+        constraints: spec.constraints || [],
+      };
+      const sol = window.LocalLP.solveProductionLP(formulated);
+      if (sol.status !== "success") throw new Error(sol.detail || "Could not solve formulated LP.");
+      let explanation = spec.summary || "Solved using browser Simplex engine.";
+      try {
+        explanation = await window.LocalLP.callGeminiDirect(
+          key,
+          state.model,
+          `Summarize this LP optimization result in 3-5 clear bullet points (optimal variables, max profit, binding/slack constraints, shadow price advice):\n\n${sol.console_output}`
+        );
+      } catch (_ignore) {}
+      data = { model: state.model, formulated_problem: formulated, solution: sol, explanation };
+    } else {
+      const res = await fetch("/api/ai/formulate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt, api_key: key || null, model: state.model }),
+      });
+      data = await res.json();
+      if (!res.ok) {
+        resultBox.textContent = `Error: ${data.detail || "Could not formulate LP."}`;
+        resultBox.classList.remove("hidden");
+        return;
+      }
     }
     if (key) state.keyVerified = true;
     updateApiStatusUI();
@@ -1055,25 +1135,36 @@ async function analyzeCurrentWithGemini() {
   appendChatMessage("user", "Analyze the current PuLP production planning solution.");
 
   try {
-    const res = await fetch("/api/ai/analyze", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        problem: state.problem,
-        api_key: key || null,
-        model: state.model,
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      appendChatMessage("assistant", `Error: ${data.detail || "Analysis failed."}`);
-      return;
+    let analysisText;
+    if (!state.backendAvailable && window.LocalLP) {
+      const sol = window.LocalLP.solveProductionLP(state.problem);
+      analysisText = await window.LocalLP.callGeminiDirect(
+        key,
+        state.model,
+        `You are an Operations Research tutor analyzing this exact LP output. Do not invent numbers:\n\n${sol.console_output}\n\nProvide: 1) Optimal decision variables & max profit, 2) Binding vs non-binding constraints, 3) Shadow price interpretation, 4) #1 actionable recommendation.`
+      );
+    } else {
+      const res = await fetch("/api/ai/analyze", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          problem: state.problem,
+          api_key: key || null,
+          model: state.model,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        appendChatMessage("assistant", `Error: ${data.detail || "Analysis failed."}`);
+        return;
+      }
+      analysisText = data.analysis;
     }
     if (key) state.keyVerified = true;
     updateApiStatusUI();
     state.chatHistory.push({ role: "user", text: "Analyze the current PuLP solution." });
-    state.chatHistory.push({ role: "assistant", text: data.analysis });
-    appendChatMessage("assistant", data.analysis);
+    state.chatHistory.push({ role: "assistant", text: analysisText });
+    appendChatMessage("assistant", analysisText);
   } catch (err) {
     appendChatMessage("assistant", `Network error: ${err.message}`);
   } finally {
@@ -1096,27 +1187,45 @@ async function sendChatMessage(message) {
   sendBtn.textContent = "...";
 
   try {
-    const res = await fetch("/api/chat", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        message,
-        current_problem: state.problem,
-        history: state.chatHistory.slice(-8),
-        api_key: key || null,
-        model: state.model,
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      appendChatMessage("assistant", `Error: ${data.detail || "Chat request failed."}`);
-      return;
+    let replyText;
+    let toolCalls = [];
+    if (!state.backendAvailable && window.LocalLP) {
+      const sol = window.LocalLP.solveProductionLP(state.problem);
+      const historyText = state.chatHistory
+        .slice(-6)
+        .map((m) => `${m.role === "user" ? "User" : "Assistant"}: ${m.text}`)
+        .join("\n");
+      replyText = await window.LocalLP.callGeminiDirect(
+        key,
+        state.model,
+        `${historyText ? historyText + "\n\n" : ""}User: ${message}`,
+        `You are an Operations Research & PuLP LP tutor for Practical 3. Current solved model:\n${sol.console_output}`
+      );
+    } else {
+      const res = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          message,
+          current_problem: state.problem,
+          history: state.chatHistory.slice(-8),
+          api_key: key || null,
+          model: state.model,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        appendChatMessage("assistant", `Error: ${data.detail || "Chat request failed."}`);
+        return;
+      }
+      replyText = data.reply;
+      toolCalls = data.tool_calls;
     }
     if (key) state.keyVerified = true;
     updateApiStatusUI();
     state.chatHistory.push({ role: "user", text: message });
-    state.chatHistory.push({ role: "assistant", text: data.reply });
-    appendChatMessage("assistant", data.reply, data.tool_calls);
+    state.chatHistory.push({ role: "assistant", text: replyText });
+    appendChatMessage("assistant", replyText, toolCalls);
   } catch (err) {
     appendChatMessage("assistant", `Network error: ${err.message}`);
   } finally {
