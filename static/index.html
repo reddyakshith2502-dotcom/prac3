@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Practical 3 · PuLP Production Planning Optimizer</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">LP</div>
+        <div>
+          <div class="brand-title">Practical 3 · Production Planning</div>
+          <div class="brand-subtitle">PuLP Linear Programming Studio &amp; Google Gemini API</div>
+        </div>
+      </div>
+
+      <div class="api-bar">
+        <div class="api-status-pill" id="apiStatusPill" title="Google Gemini API status">
+          <span class="status-dot" id="apiStatusDot"></span>
+          <span id="apiStatusText">API Key Not Set</span>
+        </div>
+
+        <select id="modelSelect" class="input-select compact" title="Gemini model">
+          <option value="gemini-3.8-flash">gemini-3.8-flash</option>
+          <option value="gemini-2.5-flash">gemini-2.5-flash</option>
+          <option value="gemini-2.5-pro">gemini-2.5-pro</option>
+          <option value="gemini-2.0-flash">gemini-2.0-flash</option>
+        </select>
+
+        <div class="api-input-group">
+          <input
+            type="password"
+            id="apiKeyInput"
+            placeholder="Paste Google Gemini API key (AIza...)"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <button type="button" id="toggleKeyBtn" class="icon-btn" title="Show/hide API key">👁</button>
+        </div>
+
+        <button type="button" id="connectKeyBtn" class="btn btn-ai">Submit API Key</button>
+        <button type="button" id="clearKeyBtn" class="btn btn-ghost hidden" title="Clear session key">Clear</button>
+      </div>
+    </div>
+    <div id="apiBanner" class="api-banner hidden"></div>
+  </header>
+
+  <main class="container">
+    <!-- Scenario & Controls Bar -->
+    <section class="control-strip card">
+      <div class="control-left">
+        <span class="label-caps">Preset Scenarios</span>
+        <div class="preset-pills" id="presetPills"></div>
+      </div>
+      <div class="control-right">
+        <label class="inline-field">
+          <span>Currency</span>
+          <select id="currencySelect" class="input-select compact">
+            <option value="$">$ (USD)</option>
+            <option value="₹">₹ (INR)</option>
+            <option value="€">€ (EUR)</option>
+            <option value="£">£ (GBP)</option>
+          </select>
+        </label>
+        <label class="inline-field">
+          <span>Variables</span>
+          <select id="varTypeSelect" class="input-select compact">
+            <option value="Continuous">Continuous (LP)</option>
+            <option value="Integer">Integer (ILP)</option>
+          </select>
+        </label>
+        <button type="button" id="solveBtn" class="btn btn-primary">
+          <span>▶ Solve with PuLP</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- KPI Summary Row -->
+    <section class="kpi-grid">
+      <article class="kpi-card">
+        <div class="kpi-label">Solver Status</div>
+        <div class="kpi-value-row">
+          <span class="status-badge optimal" id="kpiStatus">Optimal</span>
+          <span class="kpi-meta" id="kpiSolverMeta">PuLP CBC</span>
+        </div>
+        <div class="kpi-sub" id="kpiFormula">Maximize Z = 40x1 + 30x2</div>
+      </article>
+
+      <article class="kpi-card kpi-highlight">
+        <div class="kpi-label">Optimal Objective Value (Max Profit)</div>
+        <div class="kpi-big-value" id="kpiProfit">$2,200.00</div>
+        <div class="kpi-sub" id="kpiProfitSub">Total maximized profit across all products</div>
+      </article>
+
+      <article class="kpi-card">
+        <div class="kpi-label">Optimal Decision Variables</div>
+        <div class="kpi-vars" id="kpiVars"></div>
+      </article>
+
+      <article class="kpi-card">
+        <div class="kpi-label">Bottleneck Insight</div>
+        <div class="kpi-value-row">
+          <span class="kpi-big-value small" id="kpiBindingCount">2 / 2</span>
+          <span class="kpi-meta">Binding</span>
+        </div>
+        <div class="kpi-sub" id="kpiBottleneck">Top shadow price: —</div>
+      </article>
+    </section>
+
+    <!-- Main Two-Column Studio -->
+    <div class="workspace-grid">
+      <!-- Left Column: Problem Builder + What-If + AI Formulator -->
+      <section class="left-col">
+        <!-- Products / Decision Variables -->
+        <div class="card section-card">
+          <div class="card-header">
+            <div>
+              <h2>1. Decision Variables (Products)</h2>
+              <p class="card-desc">Define profit per unit and optional min/max production bounds.</p>
+            </div>
+            <button type="button" id="addProductBtn" class="btn btn-outline btn-sm">+ Add Product</button>
+          </div>
+          <div class="table-wrap">
+            <table class="edit-table" id="productsTable">
+              <thead>
+                <tr>
+                  <th>Symbol</th>
+                  <th>Product Name</th>
+                  <th>Profit / Unit</th>
+                  <th>Min Qty</th>
+                  <th>Max Qty</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="productsTbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Resource Constraints -->
+        <div class="card section-card">
+          <div class="card-header">
+            <div>
+              <h2>2. Constraints (Machine, Labor &amp; Limits)</h2>
+              <p class="card-desc">Usage per unit for each product against available resource capacity.</p>
+            </div>
+            <button type="button" id="addConstraintBtn" class="btn btn-outline btn-sm">+ Add Constraint</button>
+          </div>
+          <div class="table-wrap">
+            <table class="edit-table" id="constraintsTable">
+              <thead id="constraintsThead"></thead>
+              <tbody id="constraintsTbody"></tbody>
+            </table>
+          </div>
+          <div class="solver-error hidden" id="solverError"></div>
+        </div>
+
+        <div class="card section-card">
+          <div class="card-header">
+            <div>
+              <h2>3. ProductionAgent CLI Loop <span class="badge-agent">Perceive · Decide · Act</span></h2>
+              <p class="card-desc">Runs your exact <code>ProductionAgent</code> class. Try <code>solve</code>, <code>set machine 120</code>, or <code>set profit_a 55</code>.</p>
+            </div>
+            <button type="button" id="agentResetBtn" class="btn btn-ghost btn-sm">Reset Agent</button>
+          </div>
+          <div class="agent-chips">
+            <button type="button" class="agent-chip" data-cmd="solve">solve</button>
+            <button type="button" class="agent-chip" data-cmd="set machine 120">set machine 120</button>
+            <button type="button" class="agent-chip" data-cmd="set labor 100">set labor 100</button>
+            <button type="button" class="agent-chip" data-cmd="set profit_a 55">set profit_a 55</button>
+            <button type="button" class="agent-chip" data-cmd="set profit_b 45">set profit_b 45</button>
+          </div>
+          <pre class="console-box agent-terminal" id="agentTerminal">Production Planning Agent. Type 'solve', 'set machine 120' or 'exit'.</pre>
+          <form id="agentCmdForm" class="agent-cmd-form">
+            <span class="prompt-glyph">&gt;</span>
+            <input type="text" id="agentCmdInput" placeholder="solve | set machine 120 | set profit_a 55" autocomplete="off" />
+            <button type="submit" class="btn btn-primary btn-sm">Run Command</button>
+          </form>
+        </div>
+
+        <!-- Live What-If Capacity Sliders -->
+        <div class="card section-card">
+          <div class="card-header">
+            <div>
+              <h2>4. Live What-If Capacity Explorer</h2>
+              <p class="card-desc">Drag sliders to adjust machine or labor hours and watch the optimum move live.</p>
+            </div>
+            <button type="button" id="resetPresetBtn" class="btn btn-ghost btn-sm">Reset</button>
+          </div>
+          <div id="slidersContainer" class="sliders-list"></div>
+        </div>
+
+        <!-- Natural Language Formulator powered by Google API -->
+        <div class="card section-card ai-card">
+          <div class="card-header">
+            <div>
+              <h2>5. Word Problem Solver <span class="badge-ai">Google API</span></h2>
+              <p class="card-desc">Paste any plain-English production planning problem. Gemini extracts the LP model and PuLP solves it.</p>
+            </div>
+          </div>
+          <textarea
+            id="nlPromptInput"
+            class="nl-textarea"
+            rows="3"
+            placeholder="Example: A factory makes wooden desks ($60 profit) and chairs ($35 profit). Each desk uses 4 machine hrs and 3 labor hrs; each chair uses 2 machine hrs and 2 labor hrs. Available: 120 machine hrs and 100 labor hrs. Maximize profit."
+          ></textarea>
+          <div class="nl-actions">
+            <button type="button" id="nlExampleBtn" class="btn btn-ghost btn-sm">Insert Example</button>
+            <button type="button" id="nlSolveBtn" class="btn btn-ai">✨ Formulate &amp; Run with Google API</button>
+          </div>
+          <div id="nlResultBox" class="ai-result-box hidden"></div>
+        </div>
+      </section>
+
+      <!-- Right Column: Visuals, Analysis, Console Output, AI Chat -->
+      <section class="right-col">
+        <div class="card tabs-card">
+          <nav class="tab-bar" role="tablist">
+            <button class="tab-btn active" data-tab="graph" role="tab">Feasible Region</button>
+            <button class="tab-btn" data-tab="constraints" role="tab">Slack &amp; Shadow Prices</button>
+            <button class="tab-btn" data-tab="console" role="tab">PuLP Output &amp; Code</button>
+            <button class="tab-btn" data-tab="ai" role="tab">Gemini AI Assistant</button>
+          </nav>
+
+          <!-- Tab 1: Graph / Profit Chart -->
+          <div class="tab-panel active" id="tab-graph">
+            <div id="graph2dWrapper">
+              <div class="panel-header-row">
+                <div>
+                  <h3>2D Feasible Region &amp; Iso-Profit Line</h3>
+                  <p class="card-desc">Shaded area satisfies all machine, labor, and non-negativity constraints.</p>
+                </div>
+                <div class="legend-inline" id="graphLegend"></div>
+              </div>
+              <div class="canvas-wrap">
+                <canvas id="lpCanvas" width="760" height="460"></canvas>
+              </div>
+              <div class="sub-table-section">
+                <h4>Corner Point Evaluation</h4>
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>Corner Point</th>
+                        <th id="cornerColX">x1</th>
+                        <th id="cornerColY">x2</th>
+                        <th>Profit (Z)</th>
+                        <th>Status</th>
+                      </tr>
+                    </thead>
+                    <tbody id="cornersTbody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <div id="graphMultiWrapper" class="hidden">
+              <div class="panel-header-row">
+                <div>
+                  <h3>Profit Contribution Breakdown</h3>
+                  <p class="card-desc">2D feasible region plots require exactly 2 decision variables. Showing optimal output &amp; profit share for all products.</p>
+                </div>
+              </div>
+              <div id="multiBarsContainer" class="multi-bars"></div>
+            </div>
+          </div>
+
+          <!-- Tab 2: Constraint Utilization & Sensitivity -->
+          <div class="tab-panel" id="tab-constraints">
+            <h3>Constraint Utilization &amp; Dual Values</h3>
+            <p class="card-desc">Binding constraints have zero slack — expanding them increases maximum profit by their shadow price (for continuous LPs).</p>
+            <div id="utilizationList" class="utilization-list"></div>
+
+            <div class="sub-table-section">
+              <h4>Decision Variable Summary</h4>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Product</th>
+                      <th>Optimal Units</th>
+                      <th>Profit / Unit</th>
+                      <th>Contribution</th>
+                      <th>Share</th>
+                      <th>Reduced Cost</th>
+                    </tr>
+                  </thead>
+                  <tbody id="varsSummaryTbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tab 3: Console Printout & Runnable Python Code -->
+          <div class="tab-panel" id="tab-console">
+            <div class="code-header">
+              <div>
+                <h3>Terminal Output (Practical 3 Printout)</h3>
+                <p class="card-desc">Exact optimal decision variable values and objective value printed by PuLP.</p>
+              </div>
+              <button type="button" id="copyConsoleBtn" class="btn btn-outline btn-sm">Copy Output</button>
+            </div>
+            <pre class="console-box" id="consoleOutput"></pre>
+
+            <div class="code-header mt-lg">
+              <div>
+                <h3>Generated Python Code (<code>pulp</code>)</h3>
+                <p class="card-desc">Standalone runnable script synced with your current products and constraints.</p>
+              </div>
+              <div class="btn-row">
+                <button type="button" id="copyCodeBtn" class="btn btn-outline btn-sm">Copy Code</button>
+                <button type="button" id="downloadCodeBtn" class="btn btn-primary btn-sm">Download .py</button>
+              </div>
+            </div>
+            <pre class="code-box" id="pythonCodeOutput"></pre>
+          </div>
+
+          <!-- Tab 4: Google Gemini AI Assistant -->
+          <div class="tab-panel" id="tab-ai">
+            <div class="ai-panel-top">
+              <div>
+                <h3>Gemini Optimization Assistant</h3>
+                <p class="card-desc">Ask questions, run what-if scenarios via live PuLP tool calls, or request a full Practical 3 lab explanation.</p>
+              </div>
+              <button type="button" id="analyzeNowBtn" class="btn btn-ai btn-sm">⚡ Analyze Current Solution</button>
+            </div>
+
+            <div class="ai-key-callout" id="aiKeyCallout">
+              <strong>Google API Key required for AI features.</strong>
+              Paste your Gemini API key from
+              <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a>
+              in the top-right bar and click <strong>Submit API Key</strong>. Your key stays in memory for this session only and is never saved on the server.
+            </div>
+
+            <div class="quick-prompts">
+              <button type="button" class="chip-btn" data-prompt="Explain the shadow prices and identify which single resource we should expand first.">Explain shadow prices</button>
+              <button type="button" class="chip-btn" data-prompt="What happens to optimal profit and production quantities if Machine Hours increase from the current limit by +20 hours? Run PuLP to verify.">What-if: +20 Machine hrs</button>
+              <button type="button" class="chip-btn" data-prompt="What if profit on the first product increases by 25%? Solve with PuLP and compare.">What-if: +25% profit</button>
+              <button type="button" class="chip-btn" data-prompt="Write a concise Practical 3 conclusion paragraph summarizing our LP formulation, optimal decision variables, and objective value.">Write lab conclusion</button>
+            </div>
+
+            <div class="chat-feed" id="chatFeed">
+              <div class="chat-msg assistant">
+                <div class="chat-role">Gemini LP Assistant</div>
+                <div class="chat-bubble">
+                  Ready to help with <strong>Practical 3</strong>! Submit your Google API key above, then click <strong>Analyze Current Solution</strong> or ask any what-if question — I will call the real <code>PuLP</code> solver for exact numbers.
+                </div>
+              </div>
+            </div>
+
+            <form id="chatForm" class="chat-form">
+              <input
+                type="text"
+                id="chatInput"
+                placeholder="Ask anything about this LP problem or test a what-if change..."
+                autocomplete="off"
+              />
+              <button type="submit" id="chatSendBtn" class="btn btn-ai">Send</button>
+            </form>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <span>Practical 3 · Operations Research · Built with <strong>PuLP</strong> (CBC), <strong>FastAPI</strong> &amp; <strong>Google Gemini API</strong></span>
+    <span>Tip: Run standalone CLI anytime with <code>python practical3_production_lp.py</code></span>
+  </footer>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
